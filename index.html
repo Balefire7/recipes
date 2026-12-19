@@ -107,7 +107,7 @@
     <div>
       <div class="flex items-center gap-2">
         <h1 class="text-xl font-bold text-stone-900">Recipe Finder</h1>
-        <span class="text-[10px] font-bold uppercase tracking-wider bg-stone-100 text-stone-500 px-1.5 py-0.5 rounded">v6</span>
+        <span class="text-[10px] font-bold uppercase tracking-wider bg-stone-100 text-stone-500 px-1.5 py-0.5 rounded">v5</span>
       </div>
       <p id="indexStatus" class="text-xs text-stone-500">Loading recipe index...</p>
     </div>
@@ -152,10 +152,7 @@
         </button>
       </div>
       <p id="voiceStatus" class="text-sm font-medium text-stone-700">Tap microphone & ask about a recipe</p>
-      <p class="text-xs text-stone-400 mt-1">
-        Or tap the box below & use keyboard dictation •
-        <button id="resetMicLink" type="button" class="underline text-amber-700 hover:text-amber-900">Reset Mic</button>
-      </p>
+      <p class="text-xs text-stone-400 mt-1">Or tap the box below & use the iPhone keyboard mic</p>
 
       <!-- Manual / Transcribed Input -->
       <div class="w-full mt-5 flex gap-2">
@@ -295,7 +292,6 @@
     const keyStatus = document.getElementById("keyStatus");
     const micBtn = document.getElementById("micBtn");
     const voiceStatus = document.getElementById("voiceStatus");
-    const resetMicLink = document.getElementById("resetMicLink");
     const queryInput = document.getElementById("queryInput");
     const searchBtn = document.getElementById("searchBtn");
     const prefilterToggle = document.getElementById("prefilterToggle");
@@ -322,10 +318,6 @@
     let activePageNum = 1;
     let userZoomMultiplier = 1.0;
     let renderTask = null;
-
-    resetMicLink.addEventListener("click", () => {
-      window.location.reload();
-    });
 
     const savedPrefilter = localStorage.getItem("use_prefilter");
     if (savedPrefilter !== null) {
@@ -384,8 +376,9 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // --- Natural SpeechRecognition Lifecycle (Let iOS auto-end on pause) ---
+    // --- Pure SpeechRecognition Handler (No getUserMedia conflict on iOS) ---
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let activeRecognition = null;
     let isListening = false;
 
     function resetMicUI() {
@@ -396,54 +389,94 @@
 
     if (SpeechRecognition) {
       micBtn.addEventListener("click", () => {
-        if (isListening) return;
+        if (isListening && activeRecognition) {
+          try { activeRecognition.stop(); } catch (e) {}
+          return;
+        }
+
+        if (activeRecognition) {
+          try { activeRecognition.abort(); } catch (e) {}
+          activeRecognition = null;
+        }
 
         const rec = new SpeechRecognition();
         rec.lang = "en-US";
         rec.continuous = false;
-        rec.interimResults = false;
+        rec.interimResults = true;
         rec.maxAlternatives = 1;
+        activeRecognition = rec;
 
         let capturedText = "";
+        let hasFinished = false;
+        let silenceTimer = null;
+
+        function finishAndSearch() {
+          if (hasFinished) return;
+          hasFinished = true;
+          clearTimeout(silenceTimer);
+          resetMicUI();
+          activeRecognition = null;
+
+          const finalQuery = capturedText.trim();
+          if (finalQuery) {
+            queryInput.value = finalQuery;
+            voiceStatus.textContent = `Heard: "${finalQuery}"`;
+            runSearch(finalQuery);
+          } else {
+            voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
+          }
+        }
 
         rec.onstart = () => {
           isListening = true;
           micBtn.classList.remove("bg-amber-600");
           micBtn.classList.add("bg-red-600", "listening-ring");
-          voiceStatus.textContent = "Listening... speak your question & pause";
+          voiceStatus.textContent = "Listening... speak now";
         };
 
         rec.onresult = (event) => {
-          if (event.results && event.results[0] && event.results[0][0]) {
-            capturedText = event.results[0][0].transcript.trim();
+          let full = "";
+          let gotFinal = false;
+          for (let i = 0; i < event.results.length; i++) {
+            full += event.results[i][0].transcript;
+            if (event.results[i].isFinal) gotFinal = true;
+          }
+          capturedText = full.trim();
+          if (capturedText) {
             queryInput.value = capturedText;
-            voiceStatus.textContent = `Heard: "${capturedText}"`;
+            voiceStatus.textContent = `Hearing: "${capturedText}"`;
+          }
+
+          clearTimeout(silenceTimer);
+          if (gotFinal) {
+            try { rec.stop(); } catch (e) {}
+          } else {
+            silenceTimer = setTimeout(() => {
+              try { rec.stop(); } catch (e) {}
+            }, 1300);
           }
         };
 
         rec.onerror = (event) => {
+          clearTimeout(silenceTimer);
           resetMicUI();
+          activeRecognition = null;
           if (event.error === "no-speech") {
             voiceStatus.textContent = "No speech detected — tap mic to try again.";
-          } else {
-            voiceStatus.textContent = `Mic error (${event.error}) — tap Reset Mic or use keyboard mic.`;
+          } else if (event.error !== "aborted") {
+            voiceStatus.textContent = `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
           }
         };
 
         rec.onend = () => {
-          resetMicUI();
-          if (capturedText) {
-            runSearch(capturedText);
-          } else if (voiceStatus.textContent.startsWith("Listening")) {
-            voiceStatus.textContent = "Didn't catch audio — tap Reset Mic or use keyboard mic below.";
-          }
+          setTimeout(finishAndSearch, 150);
         };
 
         try {
           rec.start();
         } catch (e) {
           resetMicUI();
-          voiceStatus.textContent = "Mic busy — tap Reset Mic or use keyboard mic below.";
+          voiceStatus.textContent = "Mic busy — tap again in a second.";
         }
       });
     } else {
