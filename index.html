@@ -3,18 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Recipe Finder" />
   <title>Family Recipe Finder</title>
   <script>
     (function () {
-      // Load Tailwind CSS
       var tw = document.createElement("script");
       tw.src = atob("aHR0cHM6Ly9jZG4udGFpbHdpbmRjc3MuY29t");
       document.head.appendChild(tw);
 
-      // Load PDF.js v3.11.174 from cdnjs
       var pdfScript = document.createElement("script");
       pdfScript.src = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0L3BkZi5taW4uanM=");
       pdfScript.onload = function () {
@@ -135,7 +132,6 @@
 
   <!-- Full-Screen PDF.js Viewer Modal -->
   <div id="pdfModal" class="hidden fixed inset-0 z-50 bg-stone-900/95 flex flex-col">
-    <!-- Top Bar -->
     <div class="bg-stone-900 text-white px-4 py-3 flex items-center justify-between border-b border-stone-700 gap-2">
       <div class="min-w-0">
         <h2 id="modalTitle" class="text-sm font-bold truncate">Recipe Viewer</h2>
@@ -159,7 +155,6 @@
       </div>
     </div>
 
-    <!-- Scrollable PDF Canvas Container -->
     <div id="pdfScrollArea" class="flex-1 overflow-auto flex justify-center items-start p-3 sm:p-6">
       <div id="pdfLoadingBanner" class="text-stone-300 text-sm py-12 text-center">
         Loading PDF page...
@@ -167,7 +162,6 @@
       <canvas id="pdfCanvas" class="hidden shadow-2xl bg-white rounded-sm max-w-none"></canvas>
     </div>
 
-    <!-- Bottom Page & Zoom Controls -->
     <div class="bg-stone-900 text-white px-4 py-3 border-t border-stone-700 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         <button
@@ -214,7 +208,7 @@
 
   <script>
     let RECIPE_INDEX = [];
-    const PDF_CACHE = {}; // Cache loaded PDFDocumentProxy instances by filename
+    const PDF_CACHE = {};
 
     const STOP_WORDS = new Set([
       "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
@@ -242,7 +236,6 @@
     const prefilterHint = document.getElementById("prefilterHint");
     const resultsContainer = document.getElementById("resultsContainer");
 
-    // PDF Modal Elements
     const pdfModal = document.getElementById("pdfModal");
     const modalTitle = document.getElementById("modalTitle");
     const modalSubtitle = document.getElementById("modalSubtitle");
@@ -258,14 +251,12 @@
     const zoomResetBtn = document.getElementById("zoomResetBtn");
     const zoomInBtn = document.getElementById("zoomInBtn");
 
-    // Viewer state
     let activePdfDoc = null;
     let activePdfName = "";
     let activePageNum = 1;
     let userZoomMultiplier = 1.0;
     let renderTask = null;
 
-    // Load saved Pre-Filter preference (default ON)
     const savedPrefilter = localStorage.getItem("use_prefilter");
     if (savedPrefilter !== null) {
       prefilterToggle.checked = savedPrefilter === "true";
@@ -285,7 +276,6 @@
       }
     }
 
-    // Load recipes.json
     async function loadRecipes() {
       try {
         const res = await fetch("./recipes.json", { cache: "no-cache" });
@@ -303,7 +293,6 @@
     }
     loadRecipes();
 
-    // Load saved API key
     const savedKey = localStorage.getItem("gemini_api_key");
     if (savedKey) {
       apiKeyInput.value = savedKey;
@@ -325,43 +314,97 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // Web Speech API
+    // Fresh SpeechRecognition instance per tap (fixes iOS Safari second-search bug)
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let recognition = null;
+    let activeRecognition = null;
+    let isListening = false;
+
+    function resetMicUI() {
+      isListening = false;
+      micBtn.classList.add("bg-amber-600");
+      micBtn.classList.remove("bg-red-600", "listening-ring");
+    }
 
     if (SpeechRecognition) {
-      recognition = new SpeechRecognition();
-      recognition.lang = "en-US";
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        micBtn.classList.remove("bg-amber-600");
-        micBtn.classList.add("bg-red-600", "listening-ring");
-        voiceStatus.textContent = "Listening... speak your question";
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        queryInput.value = transcript;
-        voiceStatus.textContent = `Heard: "${transcript}"`;
-        runSearch(transcript);
-      };
-
-      recognition.onerror = (event) => {
-        voiceStatus.textContent = `Mic error: ${event.error}. You can also type below.`;
-      };
-
-      recognition.onend = () => {
-        micBtn.classList.add("bg-amber-600");
-        micBtn.classList.remove("bg-red-600", "listening-ring");
-      };
-
       micBtn.addEventListener("click", () => {
+        if (isListening && activeRecognition) {
+          try { activeRecognition.stop(); } catch (e) {}
+          resetMicUI();
+          voiceStatus.textContent = "Stopped listening.";
+          return;
+        }
+
+        // Clean up any lingering instance before starting a new one
+        if (activeRecognition) {
+          try { activeRecognition.abort(); } catch (e) {}
+          activeRecognition = null;
+        }
+
+        const rec = new SpeechRecognition();
+        rec.lang = "en-US";
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        activeRecognition = rec;
+
+        let finalTranscript = "";
+        let latestTranscript = "";
+        let searchTriggered = false;
+
+        rec.onstart = () => {
+          isListening = true;
+          micBtn.classList.remove("bg-amber-600");
+          micBtn.classList.add("bg-red-600", "listening-ring");
+          voiceStatus.textContent = "Listening... speak your question";
+        };
+
+        rec.onresult = (event) => {
+          let interim = "";
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const part = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalTranscript += part;
+            } else {
+              interim += part;
+            }
+          }
+          latestTranscript = (finalTranscript || interim).trim();
+          if (latestTranscript) {
+            queryInput.value = latestTranscript;
+            voiceStatus.textContent = `Hearing: "${latestTranscript}"`;
+          }
+          if (finalTranscript.trim() && !searchTriggered) {
+            searchTriggered = true;
+            voiceStatus.textContent = `Heard: "${finalTranscript.trim()}"`;
+            runSearch(finalTranscript.trim());
+          }
+        };
+
+        rec.onerror = (event) => {
+          resetMicUI();
+          if (event.error === "no-speech") {
+            voiceStatus.textContent = "Didn't catch anything — tap the mic to try again.";
+          } else if (event.error !== "aborted") {
+            voiceStatus.textContent = `Mic error: ${event.error}. You can also type below.`;
+          }
+        };
+
+        rec.onend = () => {
+          resetMicUI();
+          activeRecognition = null;
+          // Fallback if iOS ended speech without marking isFinal
+          if (latestTranscript && !searchTriggered) {
+            searchTriggered = true;
+            voiceStatus.textContent = `Heard: "${latestTranscript}"`;
+            runSearch(latestTranscript);
+          }
+        };
+
         try {
-          recognition.start();
+          rec.start();
         } catch (e) {
-          recognition.stop();
+          resetMicUI();
+          voiceStatus.textContent = "Could not start mic — tap again or type below.";
         }
       });
     } else {
@@ -552,7 +595,6 @@ ${contextPayload}`;
       }
     }
 
-    // --- Embedded PDF.js Viewer Logic ---
     async function openPdfViewer(pdfFile, pageNumber, title) {
       activePdfName = pdfFile;
       activePageNum = Math.max(1, pageNumber);
@@ -610,7 +652,6 @@ ${contextPayload}`;
 
       const page = await activePdfDoc.getPage(num);
 
-      // Fit page width to screen container, then apply user zoom & Retina DPR
       const containerWidth = Math.max(280, pdfScrollArea.clientWidth - 24);
       const unscaledViewport = page.getViewport({ scale: 1.0 });
       const fitScale = containerWidth / unscaledViewport.width;
@@ -632,9 +673,7 @@ ${contextPayload}`;
         pdfLoadingBanner.classList.add("hidden");
         pdfCanvas.classList.remove("hidden");
         pdfScrollArea.scrollTop = 0;
-      } catch (e) {
-        // Ignore cancelled render tasks when user flips pages quickly
-      }
+      } catch (e) {}
 
       modalSubtitle.textContent = `${activePdfName} • Page ${num} of ${activePdfDoc.numPages}`;
       pageIndicator.textContent = `Page ${num} / ${activePdfDoc.numPages}`;
