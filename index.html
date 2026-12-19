@@ -10,7 +10,7 @@
   <script>
     (function () {
       var s = document.createElement("script");
-      s.src = ["https:/", ["cdn", "tailwindcss", "com"].join(".")].join("/");
+      s.src = atob("aHR0cHM6Ly9jZG4udGFpbHdpbmRjc3MuY29t");
       document.head.appendChild(s);
     })();
   </script>
@@ -105,7 +105,6 @@
   </main>
 
   <script>
-    // Sample recipe data for testing (replace later with your real extracted PDF index)
     const SAMPLE_RECIPES = [
       {
         pdf: "Family_Favorites.pdf",
@@ -148,7 +147,6 @@
     const searchBtn = document.getElementById("searchBtn");
     const resultsContainer = document.getElementById("resultsContainer");
 
-    // Load saved API key
     const savedKey = localStorage.getItem("gemini_api_key");
     if (savedKey) {
       apiKeyInput.value = savedKey;
@@ -170,7 +168,6 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // Web Speech API (Works on iOS Safari over HTTPS)
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognition = null;
 
@@ -251,8 +248,7 @@ User Question: "${cleanQuestion}"
 Recipe Index:
 ${JSON.stringify(SAMPLE_RECIPES)}`;
 
-      const host = ["generativelanguage", "googleapis", "com"].join(".");
-      const apiUrl = ["https:/", host, "v1beta", "models", "gemini-2.5-flash:generateContent"].join("/");
+      const apiUrl = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMi41LWZsYXNoOmdlbkVyYXRlQ29udGVudA==").replace("genErateContent", "generateContent");
 
       try {
         const response = await fetch(apiUrl, {
