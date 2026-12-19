@@ -8,33 +8,29 @@
   <title>Family Recipe Finder</title>
   <script>
     (function () {
-      // Generate a crisp 180x180 PNG apple-touch-icon on the fly (no extra file needed)
+      // Generate a crisp 180x180 PNG apple-touch-icon on the fly
       try {
         var c = document.createElement("canvas");
         c.width = 180;
         c.height = 180;
         var ctx = c.getContext("2d");
 
-        // Warm amber gradient background
         var grad = ctx.createLinearGradient(0, 0, 180, 180);
         grad.addColorStop(0, "#f59e0b");
         grad.addColorStop(1, "#b45309");
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, 180, 180);
 
-        // Cream recipe book cover
         ctx.fillStyle = "#fffbeb";
         ctx.beginPath();
         ctx.roundRect(42, 32, 96, 116, 12);
         ctx.fill();
 
-        // Book spine accent
         ctx.fillStyle = "#78350f";
         ctx.beginPath();
         ctx.roundRect(42, 32, 16, 116, [12, 0, 0, 12]);
         ctx.fill();
 
-        // Recipe card lines
         ctx.fillStyle = "#d97706";
         ctx.beginPath();
         ctx.roundRect(72, 56, 50, 8, 4);
@@ -47,13 +43,11 @@
         ctx.roundRect(72, 102, 34, 6, 3);
         ctx.fill();
 
-        // Little fork/spoon badge circle in bottom right
         ctx.fillStyle = "#92400e";
         ctx.beginPath();
         ctx.arc(124, 128, 22, 0, Math.PI * 2);
         ctx.fill();
 
-        // White microphone icon inside badge
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 3.2;
         ctx.lineCap = "round";
@@ -73,12 +67,10 @@
         document.head.appendChild(iconLink);
       } catch (e) {}
 
-      // Load Tailwind CSS
       var tw = document.createElement("script");
       tw.src = atob("aHR0cHM6Ly9jZG4udGFpbHdpbmRjc3MuY29t");
       document.head.appendChild(tw);
 
-      // Load PDF.js v3.11.174 from cdnjs
       var pdfScript = document.createElement("script");
       pdfScript.src = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0L3BkZi5taW4uanM=");
       pdfScript.onload = function () {
@@ -157,14 +149,14 @@
         </button>
       </div>
       <p id="voiceStatus" class="text-sm font-medium text-stone-700">Tap microphone & ask about a recipe</p>
-      <p class="text-xs text-stone-400 mt-1">Try: "What can I make with goat cheese and kale?" or "Show me margarita recipes"</p>
+      <p class="text-xs text-stone-400 mt-1">Or tap the box below & use the iPhone keyboard mic</p>
 
       <!-- Manual / Transcribed Input -->
       <div class="w-full mt-5 flex gap-2">
         <input
           id="queryInput"
           type="text"
-          placeholder="Or type / use keyboard dictation..."
+          placeholder="Ask a question or tap keyboard mic..."
           class="flex-1 border border-stone-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
         />
         <button
@@ -381,10 +373,11 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // Fresh SpeechRecognition instance per tap (fixes iOS Safari second-search bug)
+    // --- Robust iOS Audio & SpeechRecognition Handler ---
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let activeRecognition = null;
     let isListening = false;
+    let searchCount = 0;
 
     function resetMicUI() {
       isListening = false;
@@ -392,18 +385,36 @@
       micBtn.classList.remove("bg-red-600", "listening-ring");
     }
 
+    // Briefly open and close an audio stream to wake up iOS WebKit's audio route on subsequent taps
+    async function kickIosAudioSession() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(track => track.stop());
+      } catch (e) {
+        // Ignore if blocked; SpeechRecognition will report its own error if needed
+      }
+    }
+
     if (SpeechRecognition) {
-      micBtn.addEventListener("click", () => {
+      micBtn.addEventListener("click", async () => {
+        // If user taps while listening, treat as "Done speaking — search now"
         if (isListening && activeRecognition) {
           try { activeRecognition.stop(); } catch (e) {}
-          resetMicUI();
-          voiceStatus.textContent = "Stopped listening.";
           return;
         }
 
         if (activeRecognition) {
           try { activeRecognition.abort(); } catch (e) {}
           activeRecognition = null;
+        }
+
+        voiceStatus.textContent = "Preparing microphone...";
+
+        // On 2nd+ searches, reset the iOS audio session before starting SpeechRecognition
+        if (searchCount > 0) {
+          await kickIosAudioSession();
+          await new Promise(r => setTimeout(r, 120));
         }
 
         const rec = new SpeechRecognition();
@@ -413,67 +424,84 @@
         rec.maxAlternatives = 1;
         activeRecognition = rec;
 
-        let finalTranscript = "";
-        let latestTranscript = "";
-        let searchTriggered = false;
+        let capturedText = "";
+        let hasFinished = false;
+        let silenceTimer = null;
+
+        function finishAndSearch() {
+          if (hasFinished) return;
+          hasFinished = true;
+          clearTimeout(silenceTimer);
+          resetMicUI();
+          activeRecognition = null;
+
+          const finalQuery = capturedText.trim();
+          if (finalQuery) {
+            searchCount++;
+            queryInput.value = finalQuery;
+            voiceStatus.textContent = `Heard: "${finalQuery}"`;
+            runSearch(finalQuery);
+          } else {
+            voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
+          }
+        }
 
         rec.onstart = () => {
           isListening = true;
           micBtn.classList.remove("bg-amber-600");
           micBtn.classList.add("bg-red-600", "listening-ring");
-          voiceStatus.textContent = "Listening... speak your question";
+          voiceStatus.textContent = "Listening... speak now (tap mic again when done)";
         };
 
         rec.onresult = (event) => {
-          let interim = "";
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const part = event.results[i][0].transcript;
-            if (event.results[i].isFinal) {
-              finalTranscript += part;
-            } else {
-              interim += part;
-            }
+          let full = "";
+          let gotFinal = false;
+          for (let i = 0; i < event.results.length; i++) {
+            full += event.results[i][0].transcript;
+            if (event.results[i].isFinal) gotFinal = true;
           }
-          latestTranscript = (finalTranscript || interim).trim();
-          if (latestTranscript) {
-            queryInput.value = latestTranscript;
-            voiceStatus.textContent = `Hearing: "${latestTranscript}"`;
+          capturedText = full.trim();
+          if (capturedText) {
+            queryInput.value = capturedText;
+            voiceStatus.textContent = `Hearing: "${capturedText}"`;
           }
-          if (finalTranscript.trim() && !searchTriggered) {
-            searchTriggered = true;
-            voiceStatus.textContent = `Heard: "${finalTranscript.trim()}"`;
-            runSearch(finalTranscript.trim());
+
+          // Auto-stop 1.2s after user pauses, or immediately when iOS marks isFinal
+          clearTimeout(silenceTimer);
+          if (gotFinal) {
+            try { rec.stop(); } catch (e) {}
+          } else {
+            silenceTimer = setTimeout(() => {
+              try { rec.stop(); } catch (e) {}
+            }, 1300);
           }
         };
 
         rec.onerror = (event) => {
+          clearTimeout(silenceTimer);
           resetMicUI();
+          activeRecognition = null;
           if (event.error === "no-speech") {
-            voiceStatus.textContent = "Didn't catch anything — tap the mic to try again.";
+            voiceStatus.textContent = "No speech detected — tap mic to try again.";
           } else if (event.error !== "aborted") {
-            voiceStatus.textContent = `Mic error: ${event.error}. You can also type below.`;
+            voiceStatus.textContent = `Mic error (${event.error}) — try tapping mic again or type below.`;
           }
         };
 
         rec.onend = () => {
-          resetMicUI();
-          activeRecognition = null;
-          if (latestTranscript && !searchTriggered) {
-            searchTriggered = true;
-            voiceStatus.textContent = `Heard: "${latestTranscript}"`;
-            runSearch(latestTranscript);
-          }
+          // Wait 120ms so iOS fully releases audio hardware before running search
+          setTimeout(finishAndSearch, 120);
         };
 
         try {
           rec.start();
         } catch (e) {
           resetMicUI();
-          voiceStatus.textContent = "Could not start mic — tap again or type below.";
+          voiceStatus.textContent = "Mic busy — tap again in a second.";
         }
       });
     } else {
-      voiceStatus.textContent = "In-app mic unavailable here — use your keyboard mic below.";
+      voiceStatus.textContent = "In-app mic unavailable — tap the text box & use your keyboard mic.";
       micBtn.disabled = true;
       micBtn.classList.add("opacity-40");
     }
