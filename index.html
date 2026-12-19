@@ -103,18 +103,31 @@
 <body class="bg-stone-50 text-stone-800 min-h-screen flex flex-col font-sans antialiased">
 
   <!-- Header -->
-  <header class="bg-white border-b border-stone-200 px-5 py-4 flex items-center justify-between sticky top-0 z-10">
-    <div>
+  <header class="bg-white border-b border-stone-200 px-5 py-4 flex items-center justify-between sticky top-0 z-10 gap-2">
+    <div class="min-w-0">
       <div class="flex items-center gap-2">
-        <h1 class="text-xl font-bold text-stone-900">Recipe Finder</h1>
-        <span class="text-[10px] font-bold uppercase tracking-wider bg-stone-100 text-stone-500 px-1.5 py-0.5 rounded">v6</span>
+        <h1 class="text-xl font-bold text-stone-900 truncate">Recipe Finder</h1>
+        <span class="text-[10px] font-bold uppercase tracking-wider bg-stone-100 text-stone-500 px-1.5 py-0.5 rounded">v7</span>
       </div>
-      <p id="indexStatus" class="text-xs text-stone-500">Loading recipe index...</p>
+      <p id="indexStatus" class="text-xs text-stone-500 truncate">Loading recipe index...</p>
     </div>
-    <button id="toggleSettingsBtn" class="text-sm font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-lg border border-amber-200">
-      API Key
-    </button>
+    <div class="flex items-center gap-2 shrink-0">
+      <button id="cacheAllBtn" class="text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 rounded-lg border border-emerald-200">
+        Cache PDFs
+      </button>
+      <button id="toggleSettingsBtn" class="text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-lg border border-amber-200">
+        API Key
+      </button>
+    </div>
   </header>
+
+  <!-- Cache Progress Banner -->
+  <div id="cacheBanner" class="hidden bg-emerald-50 border-b border-emerald-200 px-5 py-3 flex items-center justify-between gap-3">
+    <p id="cacheStatusText" class="text-xs font-medium text-emerald-900">Checking offline PDF cache...</p>
+    <button id="clearCacheBtn" type="button" class="text-[11px] font-semibold text-emerald-800 underline shrink-0">
+      Clear Cache
+    </button>
+  </div>
 
   <!-- API Key Drawer -->
   <section id="settingsPanel" class="hidden bg-amber-50 border-b border-amber-200 px-5 py-4">
@@ -269,8 +282,9 @@
   </div>
 
   <script>
+    const CACHE_NAME = "family-recipes-pdf-cache-v1";
     let RECIPE_INDEX = [];
-    const PDF_CACHE = {};
+    const PDF_DOC_CACHE = {}; // In-memory parsed PDF.js documents
 
     const STOP_WORDS = new Set([
       "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
@@ -285,6 +299,10 @@
     ]);
 
     const indexStatus = document.getElementById("indexStatus");
+    const cacheAllBtn = document.getElementById("cacheAllBtn");
+    const cacheBanner = document.getElementById("cacheBanner");
+    const cacheStatusText = document.getElementById("cacheStatusText");
+    const clearCacheBtn = document.getElementById("clearCacheBtn");
     const settingsPanel = document.getElementById("settingsPanel");
     const toggleSettingsBtn = document.getElementById("toggleSettingsBtn");
     const apiKeyInput = document.getElementById("apiKeyInput");
@@ -338,12 +356,155 @@
       }
     }
 
+    // --- Persistent On-Device PDF Cache Helpers ---
+    function getUniquePdfNames() {
+      const set = new Set();
+      for (const r of RECIPE_INDEX) {
+        if (r.pdf) set.add(r.pdf);
+      }
+      return Array.from(set);
+    }
+
+    async function refreshCacheStatus() {
+      if (!("caches" in window)) return;
+      const pdfs = getUniquePdfNames();
+      if (pdfs.length === 0) return;
+
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        let cachedCount = 0;
+        for (const name of pdfs) {
+          const match = await cache.match(encodeURIComponent(name));
+          if (match) cachedCount++;
+        }
+
+        if (cachedCount === pdfs.length) {
+          cacheAllBtn.textContent = `Cached (${cachedCount}/${pdfs.length})`;
+          cacheAllBtn.classList.remove("bg-emerald-50", "text-emerald-800");
+          cacheAllBtn.classList.add("bg-emerald-600", "text-white", "border-emerald-600");
+        } else if (cachedCount > 0) {
+          cacheAllBtn.textContent = `Cache (${cachedCount}/${pdfs.length})`;
+        } else {
+          cacheAllBtn.textContent = "Cache PDFs";
+        }
+      } catch (e) {}
+    }
+
+    // Fetch a PDF from persistent Cache Storage first, or download & save it to Cache Storage
+    async function getCachedPdfBytes(pdfFile, onStatus) {
+      const encodedUrl = encodeURIComponent(pdfFile);
+
+      if ("caches" in window) {
+        try {
+          const cache = await caches.open(CACHE_NAME);
+          const cachedResp = await cache.match(encodedUrl);
+          if (cachedResp) {
+            if (onStatus) onStatus(`Opening cached ${pdfFile}...`);
+            return await cachedResp.arrayBuffer();
+          }
+
+          if (onStatus) onStatus(`Downloading & caching ${pdfFile} for offline use...`);
+          const netResp = await fetch(encodedUrl);
+          if (!netResp.ok) throw new Error(`HTTP ${netResp.status}`);
+          await cache.put(encodedUrl, netResp.clone());
+          refreshCacheStatus();
+          return await netResp.arrayBuffer();
+        } catch (e) {
+          // Fallback to direct fetch if Cache Storage is unavailable
+        }
+      }
+
+      if (onStatus) onStatus(`Downloading ${pdfFile}...`);
+      const fallbackResp = await fetch(encodedUrl);
+      if (!fallbackResp.ok) throw new Error(`HTTP ${fallbackResp.status}`);
+      return await fallbackResp.arrayBuffer();
+    }
+
+    cacheAllBtn.addEventListener("click", async () => {
+      if (!("caches" in window)) {
+        cacheBanner.classList.remove("hidden");
+        cacheStatusText.textContent = "Cache Storage not supported in this browser mode.";
+        return;
+      }
+
+      if (RECIPE_INDEX.length === 0) {
+        await loadRecipes();
+      }
+
+      const pdfs = getUniquePdfNames();
+      if (pdfs.length === 0) return;
+
+      cacheBanner.classList.remove("hidden");
+      cacheAllBtn.disabled = true;
+
+      try {
+        const cache = await caches.open(CACHE_NAME);
+
+        // Also cache recipes.json for offline browsing
+        const jsonResp = await fetch("./recipes.json", { cache: "no-cache" });
+        if (jsonResp.ok) {
+          await cache.put("./recipes.json", jsonResp.clone());
+        }
+
+        for (let i = 0; i < pdfs.length; i++) {
+          const pdfName = pdfs[i];
+          const encodedUrl = encodeURIComponent(pdfName);
+          const existing = await cache.match(encodedUrl);
+          if (existing) {
+            cacheStatusText.textContent = `(${i + 1}/${pdfs.length}) ${pdfName} already saved on device.`;
+            continue;
+          }
+
+          cacheStatusText.textContent = `Downloading (${i + 1}/${pdfs.length}): ${pdfName}...`;
+          const resp = await fetch(encodedUrl);
+          if (!resp.ok) throw new Error(`Failed to fetch ${pdfName} (HTTP ${resp.status})`);
+          await cache.put(encodedUrl, resp.clone());
+        }
+
+        cacheStatusText.textContent = `All ${pdfs.length} recipe PDFs are cached on this device!`;
+        await refreshCacheStatus();
+      } catch (err) {
+        cacheStatusText.textContent = `Cache error: ${err.message}`;
+      } finally {
+        cacheAllBtn.disabled = false;
+      }
+    });
+
+    clearCacheBtn.addEventListener("click", async () => {
+      if ("caches" in window) {
+        await caches.delete(CACHE_NAME);
+      }
+      for (const key of Object.keys(PDF_DOC_CACHE)) {
+        delete PDF_DOC_CACHE[key];
+      }
+      cacheAllBtn.textContent = "Cache PDFs";
+      cacheAllBtn.classList.add("bg-emerald-50", "text-emerald-800");
+      cacheAllBtn.classList.remove("bg-emerald-600", "text-white", "border-emerald-600");
+      cacheStatusText.textContent = "Offline PDF cache cleared.";
+    });
+
+    // Load recipes.json (falls back to Cache Storage if offline)
     async function loadRecipes() {
       try {
-        const res = await fetch("./recipes.json", { cache: "no-cache" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        let res;
+        try {
+          res = await fetch("./recipes.json", { cache: "no-cache" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if ("caches" in window) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put("./recipes.json", res.clone()).catch(() => {});
+          }
+        } catch (netErr) {
+          if ("caches" in window) {
+            const cache = await caches.open(CACHE_NAME);
+            res = await cache.match("./recipes.json");
+          }
+          if (!res) throw netErr;
+        }
+
         RECIPE_INDEX = await res.json();
         indexStatus.textContent = `${RECIPE_INDEX.length} recipe pages ready`;
+        refreshCacheStatus();
       } catch (err) {
         indexStatus.textContent = "Could not load recipes.json";
         resultsContainer.innerHTML = `
@@ -376,162 +537,162 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-// iOS Safari leaves the mic session shut after the first SpeechRecognition
-// ends. The next start() looks like it is listening but hears nothing
-// until a user gesture reopens the audio session. A silent buffer does that.
-// abort(), and stop() inside onresult, both leave that session stuck.
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-let activeRecognition = null;
-let isListening = false;
-let sessionToken = 0;
-let sharedAudioCtx = null;
+    // iOS Safari leaves the mic session shut after the first SpeechRecognition
+    // ends. The next start() looks like it is listening but hears nothing
+    // until a user gesture reopens the audio session. A silent buffer does that.
+    // abort(), and stop() inside onresult, both leave that session stuck.
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    let activeRecognition = null;
+    let isListening = false;
+    let sessionToken = 0;
+    let sharedAudioCtx = null;
 
-function resetMicUI() {
-  isListening = false;
-  micBtn.classList.add("bg-amber-600");
-  micBtn.classList.remove("bg-red-600", "listening-ring");
-}
-
-function primeMicrophone() {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
-    if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume();
-    const source = sharedAudioCtx.createBufferSource();
-    source.buffer = sharedAudioCtx.createBuffer(1, 1, 22050);
-    const gain = sharedAudioCtx.createGain();
-    gain.gain.value = 0;
-    source.connect(gain);
-    gain.connect(sharedAudioCtx.destination);
-    source.start(0);
-  } catch (e) {}
-}
-
-if (SpeechRecognition) {
-  micBtn.addEventListener("click", () => {
-    if (isListening && activeRecognition) {
-      try { activeRecognition.stop(); } catch (e) {}
-      return;
+    function resetMicUI() {
+      isListening = false;
+      micBtn.classList.add("bg-amber-600");
+      micBtn.classList.remove("bg-red-600", "listening-ring");
     }
 
-    sessionToken += 1;
-    const token = sessionToken;
-    if (activeRecognition) {
-      const stale = activeRecognition;
-      activeRecognition = null;
-      stale.onstart = null;
-      stale.onresult = null;
-      stale.onerror = null;
-      stale.onend = null;
+    function primeMicrophone() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+        if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume();
+        const source = sharedAudioCtx.createBufferSource();
+        source.buffer = sharedAudioCtx.createBuffer(1, 1, 22050);
+        const gain = sharedAudioCtx.createGain();
+        gain.gain.value = 0;
+        source.connect(gain);
+        gain.connect(sharedAudioCtx.destination);
+        source.start(0);
+      } catch (e) {}
     }
 
-    primeMicrophone();
+    if (SpeechRecognition) {
+      micBtn.addEventListener("click", () => {
+        if (isListening && activeRecognition) {
+          try { activeRecognition.stop(); } catch (e) {}
+          return;
+        }
 
-    const rec = new SpeechRecognition();
-    rec.lang = "en-US";
-    rec.continuous = isIOS;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    activeRecognition = rec;
+        sessionToken += 1;
+        const token = sessionToken;
+        if (activeRecognition) {
+          const stale = activeRecognition;
+          activeRecognition = null;
+          stale.onstart = null;
+          stale.onresult = null;
+          stale.onerror = null;
+          stale.onend = null;
+        }
 
-    let capturedText = "";
-    let hasFinished = false;
-    let silenceTimer = null;
+        primeMicrophone();
 
-    function finishAndSearch() {
-      if (hasFinished || token !== sessionToken) return;
-      hasFinished = true;
-      clearTimeout(silenceTimer);
-      if (activeRecognition === rec) {
-        activeRecognition = null;
-        resetMicUI();
-      }
+        const rec = new SpeechRecognition();
+        rec.lang = "en-US";
+        rec.continuous = isIOS;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        activeRecognition = rec;
 
-      const finalQuery = capturedText.trim();
-      if (finalQuery) {
-        queryInput.value = finalQuery;
-        voiceStatus.textContent = `Heard: "${finalQuery}"`;
-        runSearch(finalQuery);
-      } else {
-        voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
-      }
+        let capturedText = "";
+        let hasFinished = false;
+        let silenceTimer = null;
+
+        function finishAndSearch() {
+          if (hasFinished || token !== sessionToken) return;
+          hasFinished = true;
+          clearTimeout(silenceTimer);
+          if (activeRecognition === rec) {
+            activeRecognition = null;
+            resetMicUI();
+          }
+
+          const finalQuery = capturedText.trim();
+          if (finalQuery) {
+            queryInput.value = finalQuery;
+            voiceStatus.textContent = `Heard: "${finalQuery}"`;
+            runSearch(finalQuery);
+          } else {
+            voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
+          }
+        }
+
+        rec.onstart = () => {
+          if (token !== sessionToken) return;
+          isListening = true;
+          micBtn.classList.remove("bg-amber-600");
+          micBtn.classList.add("bg-red-600", "listening-ring");
+          voiceStatus.textContent = "Listening... speak now";
+          if (isIOS) {
+            clearTimeout(silenceTimer);
+            silenceTimer = setTimeout(() => {
+              try { rec.stop(); } catch (e) {}
+            }, 8000);
+          }
+        };
+
+        rec.onresult = (event) => {
+          if (token !== sessionToken) return;
+          let full = "";
+          let gotFinal = false;
+          for (let i = 0; i < event.results.length; i++) {
+            full += event.results[i][0].transcript;
+            if (event.results[i].isFinal) gotFinal = true;
+          }
+          capturedText = full.trim();
+          if (capturedText) {
+            queryInput.value = capturedText;
+            voiceStatus.textContent = `Hearing: "${capturedText}"`;
+          }
+
+          clearTimeout(silenceTimer);
+          if (!isIOS && gotFinal) {
+            try { rec.stop(); } catch (e) {}
+            return;
+          }
+          silenceTimer = setTimeout(() => {
+            if (token !== sessionToken) return;
+            try { rec.stop(); } catch (e) {}
+          }, gotFinal ? 600 : 1300);
+        };
+
+        rec.onerror = (event) => {
+          if (token !== sessionToken || event.error === "aborted") return;
+          clearTimeout(silenceTimer);
+          hasFinished = true;
+          if (activeRecognition === rec) {
+            activeRecognition = null;
+            resetMicUI();
+          }
+          voiceStatus.textContent = event.error === "no-speech"
+            ? "No speech detected — tap mic to try again."
+            : `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
+        };
+
+        rec.onend = () => {
+          if (token !== sessionToken) return;
+          setTimeout(finishAndSearch, 150);
+        };
+
+        try {
+          rec.start();
+        } catch (e) {
+          if (activeRecognition === rec) {
+            activeRecognition = null;
+            resetMicUI();
+          }
+          voiceStatus.textContent = "Mic busy — tap again in a second.";
+        }
+      });
+    } else {
+      voiceStatus.textContent = "In-app mic unavailable — tap the text box & use your keyboard mic.";
+      micBtn.disabled = true;
+      micBtn.classList.add("opacity-40");
     }
-
-    rec.onstart = () => {
-      if (token !== sessionToken) return;
-      isListening = true;
-      micBtn.classList.remove("bg-amber-600");
-      micBtn.classList.add("bg-red-600", "listening-ring");
-      voiceStatus.textContent = "Listening... speak now";
-      if (isIOS) {
-        clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(() => {
-          try { rec.stop(); } catch (e) {}
-        }, 8000);
-      }
-    };
-
-    rec.onresult = (event) => {
-      if (token !== sessionToken) return;
-      let full = "";
-      let gotFinal = false;
-      for (let i = 0; i < event.results.length; i++) {
-        full += event.results[i][0].transcript;
-        if (event.results[i].isFinal) gotFinal = true;
-      }
-      capturedText = full.trim();
-      if (capturedText) {
-        queryInput.value = capturedText;
-        voiceStatus.textContent = `Hearing: "${capturedText}"`;
-      }
-
-      clearTimeout(silenceTimer);
-      if (!isIOS && gotFinal) {
-        try { rec.stop(); } catch (e) {}
-        return;
-      }
-      silenceTimer = setTimeout(() => {
-        if (token !== sessionToken) return;
-        try { rec.stop(); } catch (e) {}
-      }, gotFinal ? 600 : 1300);
-    };
-
-    rec.onerror = (event) => {
-      if (token !== sessionToken || event.error === "aborted") return;
-      clearTimeout(silenceTimer);
-      hasFinished = true;
-      if (activeRecognition === rec) {
-        activeRecognition = null;
-        resetMicUI();
-      }
-      voiceStatus.textContent = event.error === "no-speech"
-        ? "No speech detected — tap mic to try again."
-        : `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
-    };
-
-    rec.onend = () => {
-      if (token !== sessionToken) return;
-      setTimeout(finishAndSearch, 150);
-    };
-
-    try {
-      rec.start();
-    } catch (e) {
-      if (activeRecognition === rec) {
-        activeRecognition = null;
-        resetMicUI();
-      }
-      voiceStatus.textContent = "Mic busy — tap again in a second.";
-    }
-  });
-} else {
-  voiceStatus.textContent = "In-app mic unavailable — tap the text box & use your keyboard mic.";
-  micBtn.disabled = true;
-  micBtn.classList.add("opacity-40");
-}
 
     searchBtn.addEventListener("click", () => runSearch(queryInput.value));
     queryInput.addEventListener("keydown", (e) => {
@@ -736,16 +897,15 @@ ${contextPayload}`;
       }
 
       try {
-        if (!PDF_CACHE[pdfFile]) {
-          const loadingTask = window.pdfjsLib.getDocument({
-            url: encodeURIComponent(pdfFile),
-            disableAutoFetch: true,
-            disableStream: false
+        if (!PDF_DOC_CACHE[pdfFile]) {
+          const pdfBytes = await getCachedPdfBytes(pdfFile, (msg) => {
+            pdfLoadingBanner.textContent = msg;
           });
-          PDF_CACHE[pdfFile] = await loadingTask.promise;
+          const loadingTask = window.pdfjsLib.getDocument({ data: pdfBytes });
+          PDF_DOC_CACHE[pdfFile] = await loadingTask.promise;
         }
 
-        activePdfDoc = PDF_CACHE[pdfFile];
+        activePdfDoc = PDF_DOC_CACHE[pdfFile];
         if (activePageNum > activePdfDoc.numPages) {
           activePageNum = activePdfDoc.numPages;
         }
