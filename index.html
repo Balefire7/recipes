@@ -376,114 +376,162 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // --- Pure SpeechRecognition Handler (No getUserMedia conflict on iOS) ---
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let activeRecognition = null;
-    let isListening = false;
+// iOS Safari leaves the mic session shut after the first SpeechRecognition
+// ends. The next start() looks like it is listening but hears nothing
+// until a user gesture reopens the audio session. A silent buffer does that.
+// abort(), and stop() inside onresult, both leave that session stuck.
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let activeRecognition = null;
+let isListening = false;
+let sessionToken = 0;
+let sharedAudioCtx = null;
 
-    function resetMicUI() {
-      isListening = false;
-      micBtn.classList.add("bg-amber-600");
-      micBtn.classList.remove("bg-red-600", "listening-ring");
+function resetMicUI() {
+  isListening = false;
+  micBtn.classList.add("bg-amber-600");
+  micBtn.classList.remove("bg-red-600", "listening-ring");
+}
+
+function primeMicrophone() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume();
+    const source = sharedAudioCtx.createBufferSource();
+    source.buffer = sharedAudioCtx.createBuffer(1, 1, 22050);
+    const gain = sharedAudioCtx.createGain();
+    gain.gain.value = 0;
+    source.connect(gain);
+    gain.connect(sharedAudioCtx.destination);
+    source.start(0);
+  } catch (e) {}
+}
+
+if (SpeechRecognition) {
+  micBtn.addEventListener("click", () => {
+    if (isListening && activeRecognition) {
+      try { activeRecognition.stop(); } catch (e) {}
+      return;
     }
 
-    if (SpeechRecognition) {
-      micBtn.addEventListener("click", () => {
-        if (isListening && activeRecognition) {
-          try { activeRecognition.stop(); } catch (e) {}
-          return;
-        }
-
-        if (activeRecognition) {
-          try { activeRecognition.abort(); } catch (e) {}
-          activeRecognition = null;
-        }
-
-        const rec = new SpeechRecognition();
-        rec.lang = "en-US";
-        rec.continuous = false;
-        rec.interimResults = true;
-        rec.maxAlternatives = 1;
-        activeRecognition = rec;
-
-        let capturedText = "";
-        let hasFinished = false;
-        let silenceTimer = null;
-
-        function finishAndSearch() {
-          if (hasFinished) return;
-          hasFinished = true;
-          clearTimeout(silenceTimer);
-          resetMicUI();
-          activeRecognition = null;
-
-          const finalQuery = capturedText.trim();
-          if (finalQuery) {
-            queryInput.value = finalQuery;
-            voiceStatus.textContent = `Heard: "${finalQuery}"`;
-            runSearch(finalQuery);
-          } else {
-            voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
-          }
-        }
-
-        rec.onstart = () => {
-          isListening = true;
-          micBtn.classList.remove("bg-amber-600");
-          micBtn.classList.add("bg-red-600", "listening-ring");
-          voiceStatus.textContent = "Listening... speak now";
-        };
-
-        rec.onresult = (event) => {
-          let full = "";
-          let gotFinal = false;
-          for (let i = 0; i < event.results.length; i++) {
-            full += event.results[i][0].transcript;
-            if (event.results[i].isFinal) gotFinal = true;
-          }
-          capturedText = full.trim();
-          if (capturedText) {
-            queryInput.value = capturedText;
-            voiceStatus.textContent = `Hearing: "${capturedText}"`;
-          }
-
-          clearTimeout(silenceTimer);
-          if (gotFinal) {
-            try { rec.stop(); } catch (e) {}
-          } else {
-            silenceTimer = setTimeout(() => {
-              try { rec.stop(); } catch (e) {}
-            }, 1300);
-          }
-        };
-
-        rec.onerror = (event) => {
-          clearTimeout(silenceTimer);
-          resetMicUI();
-          activeRecognition = null;
-          if (event.error === "no-speech") {
-            voiceStatus.textContent = "No speech detected — tap mic to try again.";
-          } else if (event.error !== "aborted") {
-            voiceStatus.textContent = `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
-          }
-        };
-
-        rec.onend = () => {
-          setTimeout(finishAndSearch, 150);
-        };
-
-        try {
-          rec.start();
-        } catch (e) {
-          resetMicUI();
-          voiceStatus.textContent = "Mic busy — tap again in a second.";
-        }
-      });
-    } else {
-      voiceStatus.textContent = "In-app mic unavailable — tap the text box & use your keyboard mic.";
-      micBtn.disabled = true;
-      micBtn.classList.add("opacity-40");
+    sessionToken += 1;
+    const token = sessionToken;
+    if (activeRecognition) {
+      const stale = activeRecognition;
+      activeRecognition = null;
+      stale.onstart = null;
+      stale.onresult = null;
+      stale.onerror = null;
+      stale.onend = null;
     }
+
+    primeMicrophone();
+
+    const rec = new SpeechRecognition();
+    rec.lang = "en-US";
+    rec.continuous = isIOS;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    activeRecognition = rec;
+
+    let capturedText = "";
+    let hasFinished = false;
+    let silenceTimer = null;
+
+    function finishAndSearch() {
+      if (hasFinished || token !== sessionToken) return;
+      hasFinished = true;
+      clearTimeout(silenceTimer);
+      if (activeRecognition === rec) {
+        activeRecognition = null;
+        resetMicUI();
+      }
+
+      const finalQuery = capturedText.trim();
+      if (finalQuery) {
+        queryInput.value = finalQuery;
+        voiceStatus.textContent = `Heard: "${finalQuery}"`;
+        runSearch(finalQuery);
+      } else {
+        voiceStatus.textContent = "Didn't hear anything — tap mic again or type below.";
+      }
+    }
+
+    rec.onstart = () => {
+      if (token !== sessionToken) return;
+      isListening = true;
+      micBtn.classList.remove("bg-amber-600");
+      micBtn.classList.add("bg-red-600", "listening-ring");
+      voiceStatus.textContent = "Listening... speak now";
+      if (isIOS) {
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(() => {
+          try { rec.stop(); } catch (e) {}
+        }, 8000);
+      }
+    };
+
+    rec.onresult = (event) => {
+      if (token !== sessionToken) return;
+      let full = "";
+      let gotFinal = false;
+      for (let i = 0; i < event.results.length; i++) {
+        full += event.results[i][0].transcript;
+        if (event.results[i].isFinal) gotFinal = true;
+      }
+      capturedText = full.trim();
+      if (capturedText) {
+        queryInput.value = capturedText;
+        voiceStatus.textContent = `Hearing: "${capturedText}"`;
+      }
+
+      clearTimeout(silenceTimer);
+      if (!isIOS && gotFinal) {
+        try { rec.stop(); } catch (e) {}
+        return;
+      }
+      silenceTimer = setTimeout(() => {
+        if (token !== sessionToken) return;
+        try { rec.stop(); } catch (e) {}
+      }, gotFinal ? 600 : 1300);
+    };
+
+    rec.onerror = (event) => {
+      if (token !== sessionToken || event.error === "aborted") return;
+      clearTimeout(silenceTimer);
+      hasFinished = true;
+      if (activeRecognition === rec) {
+        activeRecognition = null;
+        resetMicUI();
+      }
+      voiceStatus.textContent = event.error === "no-speech"
+        ? "No speech detected — tap mic to try again."
+        : `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
+    };
+
+    rec.onend = () => {
+      if (token !== sessionToken) return;
+      setTimeout(finishAndSearch, 150);
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      if (activeRecognition === rec) {
+        activeRecognition = null;
+        resetMicUI();
+      }
+      voiceStatus.textContent = "Mic busy — tap again in a second.";
+    }
+  });
+} else {
+  voiceStatus.textContent = "In-app mic unavailable — tap the text box & use your keyboard mic.";
+  micBtn.disabled = true;
+  micBtn.classList.add("opacity-40");
+}
 
     searchBtn.addEventListener("click", () => runSearch(queryInput.value));
     queryInput.addEventListener("keydown", (e) => {
