@@ -9,9 +9,22 @@
   <title>Family Recipe Finder</title>
   <script>
     (function () {
-      var s = document.createElement("script");
-      s.src = atob("aHR0cHM6Ly9jZG4udGFpbHdpbmRjc3MuY29t");
-      document.head.appendChild(s);
+      // Load Tailwind CSS
+      var tw = document.createElement("script");
+      tw.src = atob("aHR0cHM6Ly9jZG4udGFpbHdpbmRjc3MuY29t");
+      document.head.appendChild(tw);
+
+      // Load PDF.js v3.11.174 from cdnjs
+      var pdfScript = document.createElement("script");
+      pdfScript.src = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0L3BkZi5taW4uanM=");
+      pdfScript.onload = function () {
+        if (window.pdfjsLib) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = atob(
+            "aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0L3BkZi53b3JrZXIubWluLmpz"
+          );
+        }
+      };
+      document.head.appendChild(pdfScript);
     })();
   </script>
   <style>
@@ -105,7 +118,7 @@
             Smart Pre-Filter (Saves ~80% API Tokens)
           </label>
           <p id="prefilterHint" class="text-[11px] text-stone-400">
-            Sends top 45 matching full recipes + all titles to avoid rate limits.
+            ON: Sends top 45 matching full recipes + all titles to avoid rate limits.
           </p>
         </div>
         <label class="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
@@ -120,8 +133,88 @@
 
   </main>
 
+  <!-- Full-Screen PDF.js Viewer Modal -->
+  <div id="pdfModal" class="hidden fixed inset-0 z-50 bg-stone-900/95 flex flex-col">
+    <!-- Top Bar -->
+    <div class="bg-stone-900 text-white px-4 py-3 flex items-center justify-between border-b border-stone-700 gap-2">
+      <div class="min-w-0">
+        <h2 id="modalTitle" class="text-sm font-bold truncate">Recipe Viewer</h2>
+        <p id="modalSubtitle" class="text-xs text-stone-400 truncate">Loading...</p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <a
+          id="rawPdfLink"
+          href="#"
+          target="_blank"
+          class="text-xs font-medium text-stone-300 hover:text-white bg-stone-800 px-2.5 py-1.5 rounded-lg border border-stone-700"
+        >
+          Raw PDF
+        </a>
+        <button
+          id="closeModalBtn"
+          class="text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 rounded-lg"
+        >
+          Done
+        </button>
+      </div>
+    </div>
+
+    <!-- Scrollable PDF Canvas Container -->
+    <div id="pdfScrollArea" class="flex-1 overflow-auto flex justify-center items-start p-3 sm:p-6">
+      <div id="pdfLoadingBanner" class="text-stone-300 text-sm py-12 text-center">
+        Loading PDF page...
+      </div>
+      <canvas id="pdfCanvas" class="hidden shadow-2xl bg-white rounded-sm max-w-none"></canvas>
+    </div>
+
+    <!-- Bottom Page & Zoom Controls -->
+    <div class="bg-stone-900 text-white px-4 py-3 border-t border-stone-700 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <button
+          id="prevPageBtn"
+          class="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 disabled:opacity-40 text-xs font-semibold border border-stone-700"
+        >
+          &larr; Prev
+        </button>
+        <span id="pageIndicator" class="text-xs font-medium text-stone-300 min-w-[85px] text-center">
+          Page 1 / 1
+        </span>
+        <button
+          id="nextPageBtn"
+          class="px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 disabled:opacity-40 text-xs font-semibold border border-stone-700"
+        >
+          Next &rarr;
+        </button>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <button
+          id="zoomOutBtn"
+          aria-label="Zoom Out"
+          class="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-bold border border-stone-700"
+        >
+          &minus;
+        </button>
+        <button
+          id="zoomResetBtn"
+          class="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-medium border border-stone-700"
+        >
+          Fit
+        </button>
+        <button
+          id="zoomInBtn"
+          aria-label="Zoom In"
+          class="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-xs font-bold border border-stone-700"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let RECIPE_INDEX = [];
+    const PDF_CACHE = {}; // Cache loaded PDFDocumentProxy instances by filename
 
     const STOP_WORDS = new Set([
       "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
@@ -149,6 +242,29 @@
     const prefilterHint = document.getElementById("prefilterHint");
     const resultsContainer = document.getElementById("resultsContainer");
 
+    // PDF Modal Elements
+    const pdfModal = document.getElementById("pdfModal");
+    const modalTitle = document.getElementById("modalTitle");
+    const modalSubtitle = document.getElementById("modalSubtitle");
+    const rawPdfLink = document.getElementById("rawPdfLink");
+    const closeModalBtn = document.getElementById("closeModalBtn");
+    const pdfScrollArea = document.getElementById("pdfScrollArea");
+    const pdfLoadingBanner = document.getElementById("pdfLoadingBanner");
+    const pdfCanvas = document.getElementById("pdfCanvas");
+    const prevPageBtn = document.getElementById("prevPageBtn");
+    const nextPageBtn = document.getElementById("nextPageBtn");
+    const pageIndicator = document.getElementById("pageIndicator");
+    const zoomOutBtn = document.getElementById("zoomOutBtn");
+    const zoomResetBtn = document.getElementById("zoomResetBtn");
+    const zoomInBtn = document.getElementById("zoomInBtn");
+
+    // Viewer state
+    let activePdfDoc = null;
+    let activePdfName = "";
+    let activePageNum = 1;
+    let userZoomMultiplier = 1.0;
+    let renderTask = null;
+
     // Load saved Pre-Filter preference (default ON)
     const savedPrefilter = localStorage.getItem("use_prefilter");
     if (savedPrefilter !== null) {
@@ -169,7 +285,7 @@
       }
     }
 
-    // Load recipes.json from the same directory
+    // Load recipes.json
     async function loadRecipes() {
       try {
         const res = await fetch("./recipes.json", { cache: "no-cache" });
@@ -259,7 +375,6 @@
       if (e.key === "Enter") runSearch(queryInput.value);
     });
 
-    // Local keyword scorer for Smart Pre-Filter mode
     function buildPreFilteredContext(question, allRecipes) {
       const rawTokens = question
         .toLowerCase()
@@ -267,7 +382,6 @@
         .split(/\s+/)
         .filter(w => w.length > 1 && !STOP_WORDS.has(w));
 
-      // Expand basic plurals/singulars (e.g. "peanuts" -> "peanut", "berries" -> "berr")
       const keywords = new Set();
       for (const tok of rawTokens) {
         keywords.add(tok);
@@ -403,35 +517,165 @@ ${contextPayload}`;
     }
 
     function renderResults(data, usedPrefilter) {
-      let html = `
-        <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-950 font-medium">
-          <div>${data.answer || "Here is what I found:"}</div>
-          <div class="text-[11px] font-normal text-amber-700 mt-1">
-            Mode: ${usedPrefilter ? "Smart Pre-Filter (Top 45 full-text + all titles)" : "Full Index (All 310 full-text pages)"}
-          </div>
+      resultsContainer.innerHTML = "";
+
+      const summaryCard = document.createElement("div");
+      summaryCard.className = "bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-950 font-medium";
+      summaryCard.innerHTML = `
+        <div>${data.answer || "Here is what I found:"}</div>
+        <div class="text-[11px] font-normal text-amber-700 mt-1">
+          Mode: ${usedPrefilter ? "Smart Pre-Filter (Top 45 full-text + all titles)" : "Full Index (All 310 full-text pages)"}
         </div>
       `;
+      resultsContainer.appendChild(summaryCard);
 
       if (data.matches && data.matches.length > 0) {
         for (const item of data.matches) {
-          const pdfLink = `${encodeURIComponent(item.pdf)}#page=${item.page}`;
-          html += `
-            <a href="${pdfLink}" target="_blank" class="block bg-white hover:bg-stone-50 border border-stone-200 rounded-xl p-4 shadow-sm transition">
-              <div class="flex items-start justify-between gap-2">
-                <h2 class="font-bold text-stone-900">${item.title}</h2>
-                <span class="shrink-0 text-xs font-semibold bg-stone-100 text-stone-700 px-2.5 py-1 rounded-md">
-                  Page ${item.page}
-                </span>
-              </div>
-              <p class="text-xs text-stone-500 mt-0.5">${item.pdf}</p>
-              <p class="text-sm text-stone-700 mt-2">${item.reason}</p>
-            </a>
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "w-full text-left block bg-white hover:bg-stone-50 active:bg-stone-100 border border-stone-200 rounded-xl p-4 shadow-sm transition";
+          btn.innerHTML = `
+            <div class="flex items-start justify-between gap-2">
+              <h2 class="font-bold text-stone-900">${item.title}</h2>
+              <span class="shrink-0 text-xs font-semibold bg-amber-100 text-amber-900 px-2.5 py-1 rounded-md">
+                Open Page ${item.page}
+              </span>
+            </div>
+            <p class="text-xs text-stone-500 mt-0.5">${item.pdf}</p>
+            <p class="text-sm text-stone-700 mt-2">${item.reason}</p>
           `;
+          btn.addEventListener("click", () => {
+            openPdfViewer(item.pdf, Number(item.page) || 1, item.title);
+          });
+          resultsContainer.appendChild(btn);
         }
       }
-
-      resultsContainer.innerHTML = html;
     }
+
+    // --- Embedded PDF.js Viewer Logic ---
+    async function openPdfViewer(pdfFile, pageNumber, title) {
+      activePdfName = pdfFile;
+      activePageNum = Math.max(1, pageNumber);
+      userZoomMultiplier = 1.0;
+
+      modalTitle.textContent = title || pdfFile;
+      modalSubtitle.textContent = `${pdfFile} • Page ${activePageNum}`;
+      rawPdfLink.href = `${encodeURIComponent(pdfFile)}#page=${activePageNum}`;
+
+      pdfCanvas.classList.add("hidden");
+      pdfLoadingBanner.classList.remove("hidden");
+      pdfLoadingBanner.textContent = `Loading ${pdfFile} (page ${activePageNum})...`;
+      pdfModal.classList.remove("hidden");
+      document.body.style.overflow = "hidden";
+
+      if (!window.pdfjsLib) {
+        pdfLoadingBanner.textContent = "PDF viewer library is still loading—tap 'Raw PDF' above or try again in a second.";
+        return;
+      }
+
+      try {
+        if (!PDF_CACHE[pdfFile]) {
+          const loadingTask = window.pdfjsLib.getDocument({
+            url: encodeURIComponent(pdfFile),
+            disableAutoFetch: true,
+            disableStream: false
+          });
+          PDF_CACHE[pdfFile] = await loadingTask.promise;
+        }
+
+        activePdfDoc = PDF_CACHE[pdfFile];
+        if (activePageNum > activePdfDoc.numPages) {
+          activePageNum = activePdfDoc.numPages;
+        }
+        await renderPdfPage(activePageNum);
+      } catch (err) {
+        pdfLoadingBanner.innerHTML = `
+          Could not render PDF inline (${err.message}).<br/>
+          <a href="${encodeURIComponent(pdfFile)}#page=${activePageNum}" target="_blank" class="underline text-amber-400 font-semibold mt-2 inline-block">
+            Tap here to open raw PDF directly
+          </a>
+        `;
+      }
+    }
+
+    async function renderPdfPage(num) {
+      if (!activePdfDoc) return;
+
+      if (renderTask) {
+        try { renderTask.cancel(); } catch (e) {}
+      }
+
+      pdfLoadingBanner.classList.remove("hidden");
+      pdfLoadingBanner.textContent = `Rendering page ${num} of ${activePdfDoc.numPages}...`;
+
+      const page = await activePdfDoc.getPage(num);
+
+      // Fit page width to screen container, then apply user zoom & Retina DPR
+      const containerWidth = Math.max(280, pdfScrollArea.clientWidth - 24);
+      const unscaledViewport = page.getViewport({ scale: 1.0 });
+      const fitScale = containerWidth / unscaledViewport.width;
+      const cssScale = fitScale * userZoomMultiplier;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+      const viewport = page.getViewport({ scale: cssScale * dpr });
+
+      pdfCanvas.width = Math.floor(viewport.width);
+      pdfCanvas.height = Math.floor(viewport.height);
+      pdfCanvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
+      pdfCanvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
+
+      const ctx = pdfCanvas.getContext("2d");
+      renderTask = page.render({ canvasContext: ctx, viewport: viewport });
+
+      try {
+        await renderTask.promise;
+        pdfLoadingBanner.classList.add("hidden");
+        pdfCanvas.classList.remove("hidden");
+        pdfScrollArea.scrollTop = 0;
+      } catch (e) {
+        // Ignore cancelled render tasks when user flips pages quickly
+      }
+
+      modalSubtitle.textContent = `${activePdfName} • Page ${num} of ${activePdfDoc.numPages}`;
+      pageIndicator.textContent = `Page ${num} / ${activePdfDoc.numPages}`;
+      rawPdfLink.href = `${encodeURIComponent(activePdfName)}#page=${num}`;
+      prevPageBtn.disabled = num <= 1;
+      nextPageBtn.disabled = num >= activePdfDoc.numPages;
+    }
+
+    prevPageBtn.addEventListener("click", () => {
+      if (activePdfDoc && activePageNum > 1) {
+        activePageNum--;
+        renderPdfPage(activePageNum);
+      }
+    });
+
+    nextPageBtn.addEventListener("click", () => {
+      if (activePdfDoc && activePageNum < activePdfDoc.numPages) {
+        activePageNum++;
+        renderPdfPage(activePageNum);
+      }
+    });
+
+    zoomInBtn.addEventListener("click", () => {
+      userZoomMultiplier = Math.min(userZoomMultiplier + 0.3, 3.0);
+      renderPdfPage(activePageNum);
+    });
+
+    zoomOutBtn.addEventListener("click", () => {
+      userZoomMultiplier = Math.max(userZoomMultiplier - 0.3, 0.7);
+      renderPdfPage(activePageNum);
+    });
+
+    zoomResetBtn.addEventListener("click", () => {
+      userZoomMultiplier = 1.0;
+      renderPdfPage(activePageNum);
+    });
+
+    closeModalBtn.addEventListener("click", () => {
+      pdfModal.classList.add("hidden");
+      document.body.style.overflow = "";
+    });
   </script>
 </body>
 </html>
