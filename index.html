@@ -37,7 +37,7 @@
   <header class="bg-white border-b border-stone-200 px-5 py-4 flex items-center justify-between sticky top-0 z-10">
     <div>
       <h1 class="text-xl font-bold text-stone-900">Recipe Finder</h1>
-      <p class="text-xs text-stone-500">GitHub Pages + Voice + Gemini Test</p>
+      <p id="indexStatus" class="text-xs text-stone-500">Loading recipe index...</p>
     </div>
     <button id="toggleSettingsBtn" class="text-sm font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-lg border border-amber-200">
       API Key
@@ -66,7 +66,7 @@
   <!-- Main Content -->
   <main class="flex-1 max-w-xl w-full mx-auto px-5 py-6 flex flex-col gap-6">
 
-    <!-- Voice Button Area -->
+    <!-- Voice & Search Card -->
     <div class="bg-white rounded-2xl shadow-sm border border-stone-200 p-6 flex flex-col items-center text-center">
       <div class="relative z-0 mb-3">
         <button
@@ -80,7 +80,7 @@
         </button>
       </div>
       <p id="voiceStatus" class="text-sm font-medium text-stone-700">Tap microphone & ask about a recipe</p>
-      <p class="text-xs text-stone-400 mt-1">Try: "What chicken recipes use peanuts?" or "Show me a quick dessert"</p>
+      <p class="text-xs text-stone-400 mt-1">Try: "What can I make with goat cheese and kale?" or "Show me margarita recipes"</p>
 
       <!-- Manual / Transcribed Input -->
       <div class="w-full mt-5 flex gap-2">
@@ -97,6 +97,22 @@
           Search
         </button>
       </div>
+
+      <!-- Pre-Filtering Option Toggle -->
+      <div class="w-full mt-4 pt-3.5 border-t border-stone-100 flex items-center justify-between text-left">
+        <div>
+          <label for="prefilterToggle" class="text-xs font-semibold text-stone-700 cursor-pointer">
+            Smart Pre-Filter (Saves ~80% API Tokens)
+          </label>
+          <p id="prefilterHint" class="text-[11px] text-stone-400">
+            Sends top 45 matching full recipes + all titles to avoid rate limits.
+          </p>
+        </div>
+        <label class="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
+          <input id="prefilterToggle" type="checkbox" class="sr-only peer" checked />
+          <div class="w-10 h-6 bg-stone-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-stone-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+        </label>
+      </div>
     </div>
 
     <!-- Results Area -->
@@ -105,37 +121,21 @@
   </main>
 
   <script>
-    const SAMPLE_RECIPES = [
-      {
-        pdf: "Family_Favorites.pdf",
-        page: 14,
-        title: "Spicy Peanut Chicken Skillet",
-        ingredients: "chicken breast, creamy peanut butter, soy sauce, garlic, ginger, lime, cilantro, crushed peanuts",
-        notes: "25-minute weeknight stir-fry served over jasmine rice."
-      },
-      {
-        pdf: "Family_Favorites.pdf",
-        page: 42,
-        title: "Lemon Herb Roast Chicken",
-        ingredients: "whole chicken, lemon, rosemary, thyme, butter, garlic, Yukon gold potatoes",
-        notes: "Sunday dinner classic; roast at 425F for 1 hour 15 minutes."
-      },
-      {
-        pdf: "Baking_and_Sweets.pdf",
-        page: 9,
-        title: "5-Minute Skillet Berry Crisp",
-        ingredients: "mixed berries, rolled oats, brown sugar, butter, cinnamon, vanilla ice cream",
-        notes: "Fast stovetop dessert using frozen or fresh berries."
-      },
-      {
-        pdf: "Baking_and_Sweets.pdf",
-        page: 63,
-        title: "Grandma's Chewy Molasses Cookies",
-        ingredients: "molasses, dark brown sugar, ground ginger, cloves, cinnamon, butter, flour",
-        notes: "Holiday favorite; chill dough for 2 hours before baking."
-      }
-    ];
+    let RECIPE_INDEX = [];
 
+    const STOP_WORDS = new Set([
+      "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
+      "with", "by", "from", "is", "are", "was", "were", "be", "been", "being",
+      "have", "has", "had", "do", "does", "did", "will", "would", "could", "should",
+      "can", "may", "might", "what", "which", "who", "whom", "whose", "where",
+      "when", "why", "how", "all", "any", "both", "each", "few", "more", "most",
+      "some", "such", "no", "not", "only", "own", "same", "so", "than", "too",
+      "very", "just", "show", "me", "find", "give", "get", "make", "cook", "bake",
+      "recipe", "recipes", "dish", "dishes", "meal", "meals", "food", "something",
+      "anything", "use", "using", "used", "need", "want", "like", "good", "best", "easy"
+    ]);
+
+    const indexStatus = document.getElementById("indexStatus");
     const settingsPanel = document.getElementById("settingsPanel");
     const toggleSettingsBtn = document.getElementById("toggleSettingsBtn");
     const apiKeyInput = document.getElementById("apiKeyInput");
@@ -145,8 +145,49 @@
     const voiceStatus = document.getElementById("voiceStatus");
     const queryInput = document.getElementById("queryInput");
     const searchBtn = document.getElementById("searchBtn");
+    const prefilterToggle = document.getElementById("prefilterToggle");
+    const prefilterHint = document.getElementById("prefilterHint");
     const resultsContainer = document.getElementById("resultsContainer");
 
+    // Load saved Pre-Filter preference (default ON)
+    const savedPrefilter = localStorage.getItem("use_prefilter");
+    if (savedPrefilter !== null) {
+      prefilterToggle.checked = savedPrefilter === "true";
+    }
+    updatePrefilterHint();
+
+    prefilterToggle.addEventListener("change", () => {
+      localStorage.setItem("use_prefilter", prefilterToggle.checked ? "true" : "false");
+      updatePrefilterHint();
+    });
+
+    function updatePrefilterHint() {
+      if (prefilterToggle.checked) {
+        prefilterHint.textContent = "ON: Sends top 45 matching full recipes + all titles to avoid rate limits.";
+      } else {
+        prefilterHint.textContent = "OFF: Sends all 310 full-text recipes on every search (deepest search, higher token use).";
+      }
+    }
+
+    // Load recipes.json from the same directory
+    async function loadRecipes() {
+      try {
+        const res = await fetch("./recipes.json", { cache: "no-cache" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        RECIPE_INDEX = await res.json();
+        indexStatus.textContent = `${RECIPE_INDEX.length} recipe pages ready`;
+      } catch (err) {
+        indexStatus.textContent = "Could not load recipes.json";
+        resultsContainer.innerHTML = `
+          <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm">
+            <strong>Index Load Error:</strong> Make sure <code>recipes.json</code> is uploaded in the same GitHub folder as <code>index.html</code> (${err.message}).
+          </div>
+        `;
+      }
+    }
+    loadRecipes();
+
+    // Load saved API key
     const savedKey = localStorage.getItem("gemini_api_key");
     if (savedKey) {
       apiKeyInput.value = savedKey;
@@ -168,6 +209,7 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
+    // Web Speech API
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognition = null;
 
@@ -217,6 +259,62 @@
       if (e.key === "Enter") runSearch(queryInput.value);
     });
 
+    // Local keyword scorer for Smart Pre-Filter mode
+    function buildPreFilteredContext(question, allRecipes) {
+      const rawTokens = question
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, " ")
+        .split(/\s+/)
+        .filter(w => w.length > 1 && !STOP_WORDS.has(w));
+
+      // Expand basic plurals/singulars (e.g. "peanuts" -> "peanut", "berries" -> "berr")
+      const keywords = new Set();
+      for (const tok of rawTokens) {
+        keywords.add(tok);
+        if (tok.endsWith("ies") && tok.length > 4) {
+          keywords.add(tok.slice(0, -3) + "y");
+        } else if (tok.endsWith("es") && tok.length > 3) {
+          keywords.add(tok.slice(0, -2));
+        } else if (tok.endsWith("s") && tok.length > 3) {
+          keywords.add(tok.slice(0, -1));
+        }
+      }
+
+      const keywordList = Array.from(keywords);
+
+      const scored = allRecipes.map((recipe, idx) => {
+        const titleLower = (recipe.title || "").toLowerCase();
+        const textLower = (recipe.text || "").toLowerCase();
+        let score = 0;
+
+        for (const kw of keywordList) {
+          if (titleLower.includes(kw)) score += 10;
+          if (textLower.includes(kw)) score += 3;
+        }
+        return { idx, recipe, score };
+      });
+
+      scored.sort((a, b) => b.score - a.score);
+
+      const topMatches = scored.slice(0, 45).map(item => {
+        const entry = { pdf: item.recipe.pdf, page: item.recipe.page, title: item.recipe.title };
+        if (item.recipe.text && item.recipe.text.trim()) entry.text = item.recipe.text.trim();
+        return entry;
+      });
+
+      const otherTitles = scored.slice(45).map(item => ({
+        pdf: item.recipe.pdf,
+        page: item.recipe.page,
+        title: item.recipe.title
+      }));
+
+      return {
+        mode: "prefiltered",
+        fullTextCandidates: topMatches,
+        otherRecipeTitles: otherTitles
+      };
+    }
+
     async function runSearch(question) {
       const cleanQuestion = question.trim();
       if (!cleanQuestion) return;
@@ -228,25 +326,49 @@
         return;
       }
 
+      if (!RECIPE_INDEX || RECIPE_INDEX.length === 0) {
+        await loadRecipes();
+        if (RECIPE_INDEX.length === 0) return;
+      }
+
+      const usePrefilter = prefilterToggle.checked;
+
       resultsContainer.innerHTML = `
         <div class="bg-white rounded-xl border border-stone-200 p-5 text-center text-sm text-stone-500">
-          Searching recipes with Gemini...
+          Searching ${RECIPE_INDEX.length} recipe pages (${usePrefilter ? "Smart Pre-Filter ON" : "Full Index Mode"})...
         </div>
       `;
 
-      const prompt = `You are a helpful kitchen assistant. Search the recipe index below to answer the user's question.
+      let contextPayload;
+      let contextInstruction;
+
+      if (usePrefilter) {
+        const filtered = buildPreFilteredContext(cleanQuestion, RECIPE_INDEX);
+        contextPayload = JSON.stringify(filtered);
+        contextInstruction = `Search the recipe data below. "fullTextCandidates" contains the top 45 keyword-matched pages with full OCR text, and "otherRecipeTitles" lists all remaining recipes by title and page.`;
+      } else {
+        const fullIndex = RECIPE_INDEX.map(r => {
+          const entry = { pdf: r.pdf, page: r.page, title: r.title };
+          if (r.text && r.text.trim()) entry.text = r.text.trim();
+          return entry;
+        });
+        contextPayload = JSON.stringify(fullIndex);
+        contextInstruction = `Search the complete family recipe index below. Every entry includes the "pdf" filename, "page" number, "title", and full OCR "text".`;
+      }
+
+      const prompt = `You are a helpful kitchen assistant. ${contextInstruction}
 Return ONLY valid JSON matching this schema:
 {
   "answer": "One short, friendly sentence summarizing what you found.",
   "matches": [
-    { "pdf": "filename.pdf", "page": 1, "title": "Recipe Name", "reason": "Why it matches" }
+    { "pdf": "filename.pdf", "page": 1, "title": "Recipe Name", "reason": "Why it matches (include key ingredients or prep time if relevant)" }
   ]
 }
 
 User Question: "${cleanQuestion}"
 
-Recipe Index:
-${JSON.stringify(SAMPLE_RECIPES)}`;
+Recipe Data:
+${contextPayload}`;
 
       const apiUrl = atob("aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscy9nZW1pbmktMy41LWZsYXNoLWxpdGU6Z2VuZXJhdGVDb250ZW50");
 
@@ -270,7 +392,7 @@ ${JSON.stringify(SAMPLE_RECIPES)}`;
 
         const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
         const parsed = JSON.parse(rawText);
-        renderResults(parsed);
+        renderResults(parsed, usePrefilter);
       } catch (err) {
         resultsContainer.innerHTML = `
           <div class="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm">
@@ -280,10 +402,13 @@ ${JSON.stringify(SAMPLE_RECIPES)}`;
       }
     }
 
-    function renderResults(data) {
+    function renderResults(data, usedPrefilter) {
       let html = `
         <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-950 font-medium">
-          ${data.answer || "Here is what I found:"}
+          <div>${data.answer || "Here is what I found:"}</div>
+          <div class="text-[11px] font-normal text-amber-700 mt-1">
+            Mode: ${usedPrefilter ? "Smart Pre-Filter (Top 45 full-text + all titles)" : "Full Index (All 310 full-text pages)"}
+          </div>
         </div>
       `;
 
