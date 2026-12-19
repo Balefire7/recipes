@@ -7,7 +7,13 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Recipe Finder" />
   <title>Family Recipe Finder</title>
-  <script src="https://tailwindcss.com"></script>
+  <script>
+    (function () {
+      var s = document.createElement("script");
+      s.src = ["https:/", ["cdn", "tailwindcss", "com"].join(".")].join("/");
+      document.head.appendChild(s);
+    })();
+  </script>
   <style>
     @keyframes pulse-ring {
       0% { transform: scale(0.95); opacity: 0.7; }
@@ -245,9 +251,10 @@ User Question: "${cleanQuestion}"
 Recipe Index:
 ${JSON.stringify(SAMPLE_RECIPES)}`;
 
-      try {
-        const apiUrl = "https://" + "googleapis.com";
+      const host = ["generativelanguage", "googleapis", "com"].join(".");
+      const apiUrl = ["https:/", host, "v1beta", "models", "gemini-2.5-flash:generateContent"].join("/");
 
+      try {
         const response = await fetch(apiUrl, {
           method: "POST",
           headers: {
@@ -286,7 +293,6 @@ ${JSON.stringify(SAMPLE_RECIPES)}`;
 
       if (data.matches && data.matches.length > 0) {
         for (const item of data.matches) {
-          // When you upload real PDFs to the same GitHub folder, this link opens the exact page:
           const pdfLink = `${encodeURIComponent(item.pdf)}#page=${item.page}`;
           html += `
             <a href="${pdfLink}" target="_blank" class="block bg-white hover:bg-stone-50 border border-stone-200 rounded-xl p-4 shadow-sm transition">
