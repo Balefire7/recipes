@@ -105,7 +105,10 @@
   <!-- Header -->
   <header class="bg-white border-b border-stone-200 px-5 py-4 flex items-center justify-between sticky top-0 z-10">
     <div>
-      <h1 class="text-xl font-bold text-stone-900">Recipe Finder</h1>
+      <div class="flex items-center gap-2">
+        <h1 class="text-xl font-bold text-stone-900">Recipe Finder</h1>
+        <span class="text-[10px] font-bold uppercase tracking-wider bg-stone-100 text-stone-500 px-1.5 py-0.5 rounded">v5</span>
+      </div>
       <p id="indexStatus" class="text-xs text-stone-500">Loading recipe index...</p>
     </div>
     <button id="toggleSettingsBtn" class="text-sm font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-lg border border-amber-200">
@@ -373,11 +376,10 @@
       setTimeout(() => settingsPanel.classList.add("hidden"), 900);
     });
 
-    // --- Robust iOS Audio & SpeechRecognition Handler ---
+    // --- Pure SpeechRecognition Handler (No getUserMedia conflict on iOS) ---
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let activeRecognition = null;
     let isListening = false;
-    let searchCount = 0;
 
     function resetMicUI() {
       isListening = false;
@@ -385,20 +387,8 @@
       micBtn.classList.remove("bg-red-600", "listening-ring");
     }
 
-    // Briefly open and close an audio stream to wake up iOS WebKit's audio route on subsequent taps
-    async function kickIosAudioSession() {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(track => track.stop());
-      } catch (e) {
-        // Ignore if blocked; SpeechRecognition will report its own error if needed
-      }
-    }
-
     if (SpeechRecognition) {
-      micBtn.addEventListener("click", async () => {
-        // If user taps while listening, treat as "Done speaking — search now"
+      micBtn.addEventListener("click", () => {
         if (isListening && activeRecognition) {
           try { activeRecognition.stop(); } catch (e) {}
           return;
@@ -407,14 +397,6 @@
         if (activeRecognition) {
           try { activeRecognition.abort(); } catch (e) {}
           activeRecognition = null;
-        }
-
-        voiceStatus.textContent = "Preparing microphone...";
-
-        // On 2nd+ searches, reset the iOS audio session before starting SpeechRecognition
-        if (searchCount > 0) {
-          await kickIosAudioSession();
-          await new Promise(r => setTimeout(r, 120));
         }
 
         const rec = new SpeechRecognition();
@@ -437,7 +419,6 @@
 
           const finalQuery = capturedText.trim();
           if (finalQuery) {
-            searchCount++;
             queryInput.value = finalQuery;
             voiceStatus.textContent = `Heard: "${finalQuery}"`;
             runSearch(finalQuery);
@@ -450,7 +431,7 @@
           isListening = true;
           micBtn.classList.remove("bg-amber-600");
           micBtn.classList.add("bg-red-600", "listening-ring");
-          voiceStatus.textContent = "Listening... speak now (tap mic again when done)";
+          voiceStatus.textContent = "Listening... speak now";
         };
 
         rec.onresult = (event) => {
@@ -466,7 +447,6 @@
             voiceStatus.textContent = `Hearing: "${capturedText}"`;
           }
 
-          // Auto-stop 1.2s after user pauses, or immediately when iOS marks isFinal
           clearTimeout(silenceTimer);
           if (gotFinal) {
             try { rec.stop(); } catch (e) {}
@@ -484,13 +464,12 @@
           if (event.error === "no-speech") {
             voiceStatus.textContent = "No speech detected — tap mic to try again.";
           } else if (event.error !== "aborted") {
-            voiceStatus.textContent = `Mic error (${event.error}) — try tapping mic again or type below.`;
+            voiceStatus.textContent = `Mic error (${event.error}) — try tapping mic again or use keyboard mic.`;
           }
         };
 
         rec.onend = () => {
-          // Wait 120ms so iOS fully releases audio hardware before running search
-          setTimeout(finishAndSearch, 120);
+          setTimeout(finishAndSearch, 150);
         };
 
         try {
